@@ -61,8 +61,12 @@ class Board:
             if result["effect"] == "require_approval":
                 ticket = uuid.uuid4().hex
                 self._held[ticket] = {
-                    "id": ticket, "agent": agent, "tool": tool, "arguments": arguments,
-                    "reason": result["reason"], "fingerprint": result["fingerprint"],
+                    "id": ticket,
+                    "agent": agent,
+                    "tool": tool,
+                    "arguments": arguments,
+                    "reason": result["reason"],
+                    "fingerprint": result["fingerprint"],
                 }
             return result
 

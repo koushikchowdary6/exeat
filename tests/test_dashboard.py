@@ -84,11 +84,17 @@ def _post(host: str, port: int, path: str, payload: dict[str, object]) -> dict[s
 
 def test_queue_resolves_only_the_selected_hold(tmp_path: Path) -> None:
     root = finance_example_dir()
-    board = Board(policy_path=root / "agent-policy.yaml", manifest_path=root / "tool-manifest.yaml",
-                  audit_path=tmp_path / "audit", approval_path=tmp_path / "approvals", sandbox=root)
+    board = Board(
+        policy_path=root / "agent-policy.yaml",
+        manifest_path=root / "tool-manifest.yaml",
+        audit_path=tmp_path / "audit",
+        approval_path=tmp_path / "approvals",
+        sandbox=root,
+    )
     for memo in ("first invoice", "second invoice"):
-        board.run_call("finance-assistant", "ledger.transfer",
-                       {"amount_usd": 900, "vendor_id": "VEND-OAK", "memo": memo})
+        board.run_call(
+            "finance-assistant", "ledger.transfer", {"amount_usd": 900, "vendor_id": "VEND-OAK", "memo": memo}
+        )
     first, second = board.snapshot()["held"]
     assert first["fingerprint"] != second["fingerprint"]
     assert board.resolve(second["id"], "deny")["effect"] == "deny"
