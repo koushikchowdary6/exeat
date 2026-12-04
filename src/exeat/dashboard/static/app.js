@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 let snapshot = null;
-let lastCall = null;
+let queueVersion = null;
 
 function el(tag, attrs, kids) {
   const node = document.createElement(tag);
@@ -68,6 +68,7 @@ function renderShell(data) {
         el("div", { id: "try-body" }),
       ]),
     ]),
+    el("section", { class: "panel", id: "queue" }),
     el("section", { class: "tape", id: "tape" }),
     el("p", { class: "foot" }, [
       "Loopback only. No telemetry. Builtin finance tools do not use the network. ",
@@ -78,6 +79,7 @@ function renderShell(data) {
   ]));
   renderTree(data);
   renderTry(data);
+  renderQueue(data.held);
   renderTape(data);
 }
 
@@ -184,8 +186,6 @@ function renderTry(data) {
     el("label", { class: "field" }, [el("span", { text: "Arguments" }), args]),
     el("div", { class: "actions" }, [
       el("button", { id: "check", type: "button", onclick: onCheck, text: "Check" }),
-      el("button", { id: "approve", class: "secondary", type: "button", onclick: onApprove, hidden: "hidden", text: "Approve and retry" }),
-      el("button", { id: "deny", class: "secondary", type: "button", onclick: onDeny, hidden: "hidden", text: "Deny" }),
     ]),
     el("div", { class: "result", id: "result" }, [
       el("p", { class: "blurb", text: "No call yet." }),
@@ -227,7 +227,6 @@ async function onCheck() {
   button.disabled = true;
   try {
     const payload = readForm();
-    lastCall = payload;
     const response = await fetch("/api/check", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -244,43 +243,39 @@ async function onCheck() {
   }
 }
 
-async function onDeny() {
-  if (!lastCall) return;
-  const button = document.querySelector("#deny");
-  button.disabled = true;
-  try {
-    const denied = await fetch("/api/deny", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...lastCall, by: "board-operator" }),
-    });
-    const body = await denied.json();
-    if (!denied.ok) throw new Error(body.error || "Denial failed.");
-    await onCheck();
-  } catch (error) {
-    renderResult({ effect: "error", rule: "client", reason: error.message, tool_result: null });
-  } finally {
-    button.disabled = false;
-  }
-}
-
-async function onApprove() {
-  if (!lastCall) return;
-  const button = document.querySelector("#approve");
-  button.disabled = true;
-  try {
-    const approved = await fetch("/api/approve", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...lastCall, by: "board-operator" }),
-    });
-    const approval = await approved.json();
-    if (!approved.ok) throw new Error(approval.error || "Approval failed.");
-    await onCheck();
-  } catch (error) {
-    renderResult({ effect: "error", rule: "client", reason: error.message, tool_result: null });
-  } finally {
-    button.disabled = false;
+function renderQueue(held) {
+  const version = JSON.stringify(held);
+  if (version === queueVersion) return;
+  queueVersion = version;
+  const section = document.querySelector("#queue");
+  section.replaceChildren(el("h2", { text: "Approval queue" }));
+  if (!held.length) section.append(el("p", { text: "No calls waiting." }));
+  for (const call of held) {
+    const actions = el("div", { class: "actions" });
+    for (const [action, label] of [["approve", "Approve and retry"], ["deny", "Deny"]]) {
+      actions.append(el("button", { type: "button", text: label, onclick: async () => {
+        for (const button of actions.children) button.disabled = true;
+        try {
+          const response = await fetch("/api/queue", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: call.id, action }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error);
+          renderResult(result);
+        } catch (error) {
+          showError(error.message);
+        } finally {
+          for (const button of actions.children) button.disabled = false;
+          await refreshLive();
+        }
+      }}));
+    }
+    section.append(el("article", {}, [
+      el("h3", { text: call.agent + " / " + call.tool }),
+      el("pre", { class: "preview", text: JSON.stringify(call.arguments, null, 2) }),
+      el("p", { text: call.reason }), actions,
+    ]));
   }
 }
 
@@ -302,10 +297,6 @@ function readForm() {
 }
 
 function renderResult(body) {
-  const approve = document.querySelector("#approve");
-  const deny = document.querySelector("#deny");
-  approve.hidden = body.effect !== "require_approval";
-  if (deny) deny.hidden = body.effect !== "require_approval";
   const preview = body.tool_result == null ? null : el("pre", { class: "preview", text: JSON.stringify(body.tool_result, null, 2) });
   const nodes = [
     el("div", { class: "stamp " + body.effect, text: effectWord(body.effect) }),
@@ -348,6 +339,7 @@ function renderTape(data) {
 async function refreshLive() {
   const data = await loadSnapshot();
   renderTree(data);
+  renderQueue(data.held);
   renderTape(data);
 }
 

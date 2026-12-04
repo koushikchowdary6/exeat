@@ -98,6 +98,23 @@ python3 -m exeat dashboard
 
 ![The local permission board: roles, two agents with spend meters, and a held payment](docs/images/board.png)
 
+### On the board
+
+The approval queue holds calls checked on this board until an operator chooses **Approve and retry** or **Deny**. Each row keeps the original agent, tool, arguments and hold reason. Changing the form leaves the queued call intact. Refreshing the page keeps the queue; restarting the board clears it. The audit tape stays on disk.
+
+For a fresh finance demo on Linux or WSL, start with an empty state directory:
+
+```bash
+state=$(mktemp -d)
+python3 -m exeat dashboard --example --audit "$state/audit.jsonl" --approvals "$state/approvals.jsonl"
+```
+
+1. I checked the $180 and $600 payments first. That puts today's spend at $780.
+2. Here's the $900 Oak Paper transfer. Anything above $700 needs a person.
+3. The queue shows who asked, the tool, and the exact payment I'm approving.
+4. Approve and retry clears this row. The tape shows the payment went through once.
+5. Another $900 would put us at $2,580. The $2,500 daily ceiling stops it.
+
 ## Also in the tree
 
 - Deny-by-default policy: roles, agents, tools, spend ceilings, recipients, file, URL, and table scopes, approval rules, and optional per-minute rate limits. An agent can only narrow a role. Protected paths such as `secrets/` and `.env` cannot be granted. Reference: [docs/policy.md](docs/policy.md).

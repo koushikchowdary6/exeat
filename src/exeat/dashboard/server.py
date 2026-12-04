@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import uuid
 from collections.abc import Callable
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +40,8 @@ class Board:
         self.audit_path = audit_path
         self.approval_path = approval_path
         self.sandbox = sandbox
+        self._lock = threading.Lock()
+        self._held: dict[str, dict[str, Any]] = {}
 
     def snapshot(self) -> dict[str, Any]:
         policy = load_policy(self.policy_path)
@@ -46,9 +50,42 @@ class Board:
         include = (self.sandbox / "agent-policy.yaml").is_file() and self.policy_path.resolve() == (
             self.sandbox / "agent-policy.yaml"
         ).resolve()
-        return build_snapshot(policy, manifest, events, include_presets=include)
+        data = build_snapshot(policy, manifest, events, include_presets=include)
+        with self._lock:
+            data["held"] = list(self._held.values())
+        return data
 
     def run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            result = self._run_call(agent, tool, arguments)
+            if result["effect"] == "require_approval":
+                ticket = uuid.uuid4().hex
+                self._held[ticket] = {
+                    "id": ticket, "agent": agent, "tool": tool, "arguments": arguments,
+                    "reason": result["reason"], "fingerprint": result["fingerprint"],
+                }
+            return result
+
+    def resolve(self, ticket: str, action: str) -> dict[str, Any]:
+        from exeat.runtime.approvals import ApprovalLog
+
+        with self._lock:
+            call = self._held.get(ticket)
+            if call is None or action not in {"approve", "deny"}:
+                raise ExeatError("Unknown held call or queue action")
+            agent, tool, arguments = call["agent"], call["tool"], call["arguments"]
+            record = (self.approve if action == "approve" else self.deny)(agent, tool, arguments, "board-operator")
+            del self._held[ticket]
+            try:
+                return self._run_call(agent, tool, arguments)
+            finally:
+                # A ceiling or a check-only backend can end the retry before Leash consumes the grant.
+                if action == "approve":
+                    log = ApprovalLog(self.approval_path)
+                    if not any(row.get("approval_id") == record["id"] for row in log.read()):
+                        log.consume(record["id"], audit_id=ticket)
+
+    def _run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         leash = self._leash(agent)
         backend = self._backend()
         execute: Callable[[], Any] | None = None
@@ -183,6 +220,8 @@ def _handler_factory(board: Board) -> type[BaseHTTPRequestHandler]:
                             _args(payload),
                         ),
                     )
+                elif path == "/api/queue":
+                    self._send(200, board.resolve(_need(payload, "id"), _need(payload, "action")))
                 elif path == "/api/approve":
                     self._send(
                         200,

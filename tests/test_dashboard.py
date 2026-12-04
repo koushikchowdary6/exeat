@@ -4,8 +4,11 @@ import threading
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+import pytest
+
 from exeat.dashboard.server import Board, make_server
 from exeat.demo.run import run_demo
+from exeat.errors import ExeatError
 from exeat.locate import finance_example_dir
 
 
@@ -77,3 +80,22 @@ def _post(host: str, port: int, path: str, payload: dict[str, object]) -> dict[s
         body = json.loads(response.read().decode("utf-8"))
     assert isinstance(body, dict)
     return body
+
+
+def test_queue_resolves_only_the_selected_hold(tmp_path: Path) -> None:
+    root = finance_example_dir()
+    board = Board(policy_path=root / "agent-policy.yaml", manifest_path=root / "tool-manifest.yaml",
+                  audit_path=tmp_path / "audit", approval_path=tmp_path / "approvals", sandbox=root)
+    for memo in ("first invoice", "second invoice"):
+        board.run_call("finance-assistant", "ledger.transfer",
+                       {"amount_usd": 900, "vendor_id": "VEND-OAK", "memo": memo})
+    first, second = board.snapshot()["held"]
+    assert first["fingerprint"] != second["fingerprint"]
+    assert board.resolve(second["id"], "deny")["effect"] == "deny"
+    assert board.snapshot()["held"] == [first]
+    assert board.resolve(first["id"], "approve")["effect"] == "allow"
+    with pytest.raises(ExeatError, match="Unknown held call"):
+        board.resolve(first["id"], "approve")
+    snapshot = board.snapshot()
+    assert snapshot["held"] == []
+    assert [event["effect"] for event in snapshot["audit"]][-2:] == ["deny", "allow"]
