@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import functools
 import inspect
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
 from exeat.brand import LEDGER_FILENAME
+from exeat.canon import fingerprint
 from exeat.decision import ApprovalRequired, Decision, Denied, Effect
-from exeat.errors import PolicyError
+from exeat.errors import PolicyError, ToolError
 from exeat.ledger import Ledger
 from exeat.policy.effective import effective_for_agent
 from exeat.policy.evaluate import evaluate
@@ -23,6 +25,15 @@ from exeat.runtime.clock import Clock, SystemClock
 from exeat.webhook import notify_hold
 
 T = TypeVar("T")
+_execution = threading.local()
+
+
+def consume_backend_authorization(tool: str, arguments: dict[str, Any]) -> None:
+    """Claim the current synchronous callback's permission before dispatch."""
+    grant = getattr(_execution, "grant", None)
+    if grant is None or fingerprint(grant[0], tool, arguments) != grant[1]:
+        raise ToolError("finance backend refused: no matching unused Exeat authorization")
+    _execution.grant = None
 
 
 class Leash:
@@ -116,10 +127,15 @@ class Leash:
             self.audit.record(decision, commit=False)
             return decision, None
         audit_id = self.audit.record(decision, commit=True)
-        if decision.approval_id is not None:
-            self.approvals.consume(decision.approval_id, audit_id=audit_id)
         try:
-            result = execute()
+            if decision.approval_id is not None and not self.approvals.consume(decision.approval_id, audit_id=audit_id):
+                raise ToolError("approval already consumed")
+            previous = getattr(_execution, "grant", None)
+            _execution.grant = (decision.agent, decision.fingerprint)
+            try:
+                result = execute()
+            finally:
+                _execution.grant = previous
         except Exception as exc:
             if isinstance(reservation_id, str) and self.ledger is not None:
                 self.ledger.release(reservation_id)

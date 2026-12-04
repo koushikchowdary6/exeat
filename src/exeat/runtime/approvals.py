@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import secrets
 from datetime import timedelta
 from pathlib import Path
@@ -75,7 +76,17 @@ class ApprovalLog:
         append_jsonl(self.path, record)
         return record
 
-    def consume(self, approval_id: str, *, audit_id: str) -> None:
+    def consume(self, approval_id: str, *, audit_id: str) -> bool:
+        # Independent Leash instances can both decide before either callback starts.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_name(self.path.name + ".claim.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if any(row.get("type") == "consumed" and row.get("approval_id") == approval_id for row in self.read()):
+                return False
+            self._record_consumption(approval_id, audit_id)
+            return True
+
+    def _record_consumption(self, approval_id: str, audit_id: str) -> None:
         append_jsonl(
             self.path,
             {

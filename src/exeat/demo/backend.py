@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from exeat.errors import ToolError
 from exeat.policy.check import normalize_repo_path
 from exeat.policy.globmatch import glob_match
 from exeat.policy.protected import PROTECTED_FILE_GLOBS
+from exeat.runtime.leash import consume_backend_authorization
 
 
 class FinanceBackend:
@@ -32,6 +34,8 @@ class FinanceBackend:
         }
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        arguments = deepcopy(arguments)
+        consume_backend_authorization(name, arguments)
         if name == "ledger.read":
             return self._read_invoice(str(arguments["invoice_id"]), str(arguments["path"]))
         if name == "ledger.query":

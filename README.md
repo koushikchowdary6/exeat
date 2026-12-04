@@ -128,7 +128,9 @@ Open the printed loopback URL. The example invokes the installed SDK's `Function
 
 Change the form to $180 without clicking Check, then approve the queued row. The board retries the original $900 locally. Checking the $900 preset again produces a denial because $2,580 exceeds the $2,500 daily ceiling. Holds and denials are audited before returning. If the SDK is missing, the example exits with an installation command. If the finance backend raises a tool error after authorization, the runtime releases its reservation, records the release, and the board returns an error.
 
-Only calls routed through this tool are guarded. Python code with access to `FinanceBackend.call` can call it directly and bypass Exeat. This example keeps its ledger and audit in a temporary directory for the session.
+The example also tries the $900 payment through `FinanceBackend.call` directly. It prints the refusal before running the SDK scenario. Only an allowed Exeat execution opens a single-use permission for the synchronous callback. The backend checks the existing fingerprint of the agent, tool and arguments and consumes that permission before dispatch. A hold or denial opens no permission.
+
+This is an in-process guard for the demo backend. Code with control of the interpreter can call private tool implementations, replace the guard, or supply its own policy. There is no operating-system isolation. This example keeps its ledger and audit in a temporary directory for the session.
 
 ## Also in the tree
 

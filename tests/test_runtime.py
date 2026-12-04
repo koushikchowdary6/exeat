@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from exeat.decision import ApprovalRequired, Denied, Effect
+from exeat.demo.backend import FinanceBackend
+from exeat.errors import ToolError
 from exeat.locate import finance_example_dir
 from exeat.runtime.clock import FrozenClock
 from exeat.runtime.leash import Leash
@@ -23,6 +25,31 @@ def open_leash(tmp_path: Path, agent: str = "finance-assistant", when: datetime 
         approval_path=tmp_path / "approvals.jsonl",
         clock=clock,
     )
+
+
+def test_finance_execution_permission_is_scoped_and_consumed(tmp_path: Path) -> None:
+    leash = open_leash(tmp_path)
+    backend = FinanceBackend(ROOT)
+    tool = "ledger.transfer"
+    args = {"amount_usd": 900, "vendor_id": "VEND-OAK", "memo": "rush reprint"}
+
+    def execute_once() -> None:
+        with pytest.raises(ToolError, match="no matching unused"):
+            backend.call(tool, {**args, "amount_usd": 180})
+        with pytest.raises(ToolError, match="no matching unused"):
+            backend.call("email.send", args)
+        backend.call(tool, args)
+        with pytest.raises(ToolError, match="no matching unused"):
+            backend.call(tool, args)
+
+    with pytest.raises(ToolError, match="no matching unused"):
+        backend.call(tool, args)
+    assert leash.run(tool, args, execute_once)[0].effect is Effect.REQUIRE_APPROVAL
+    leash.approvals.grant(agent=leash.agent, tool=tool, arguments=args, by="operator")
+    assert leash.run(tool, args, execute_once)[0].effect is Effect.ALLOW
+    assert leash.run(tool, args, execute_once)[0].effect is Effect.REQUIRE_APPROVAL
+    with pytest.raises(ToolError, match="no matching unused"):
+        backend.call(tool, args)
 
 
 def test_daily_ceiling_and_release(tmp_path: Path) -> None:

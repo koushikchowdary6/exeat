@@ -6,7 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from exeat.dashboard.server import Board, make_server
+from exeat.demo.backend import FinanceBackend
 from exeat.demo.scenario import payment_steps
+from exeat.errors import ToolError
 from exeat.locate import finance_example_dir
 
 
@@ -34,6 +36,14 @@ async def queue_payment(board):
         return json.dumps(result)
 
     # Seed the ledger with the same two payments as the CLI demo, then request $900.
+    transfer = payment_steps()[2]
+    try:
+        FinanceBackend(board.sandbox).call(transfer.tool, transfer.arguments)
+    except ToolError as exc:
+        print(f"Direct $900 transfer: {exc}", flush=True)
+    else:
+        raise RuntimeError("Direct transfer unexpectedly executed")
+
     for step in payment_steps()[:3]:
         arguments = json.dumps(step.arguments)
         context = ToolContext(
