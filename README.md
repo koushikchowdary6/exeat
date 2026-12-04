@@ -115,6 +115,21 @@ python3 -m exeat dashboard --example --audit "$state/audit.jsonl" --approvals "$
 4. Approve and retry clears this row. The tape shows the payment went through once.
 5. Another $900 would put us at $2,580. The $2,500 daily ceiling stops it.
 
+### Run the finance tool through the OpenAI Agents SDK
+
+From the checkout on Linux or WSL:
+
+```bash
+python -m pip install -e . openai-agents==0.26.2
+python examples/openai_finance.py
+```
+
+Open the printed loopback URL. The example invokes the installed SDK's `FunctionTool.on_invoke_tool` with scripted JSON. No model chooses the calls and no API key is needed. The registered function fixes the agent and tool names and passes the arguments to the board's existing gate. The $180 and $600 payments run. The $900 transfer to VEND-OAK stays in the queue with its arguments and the $700 hold reason; the backend has not executed it.
+
+Change the form to $180 without clicking Check, then approve the queued row. The board retries the original $900 locally. Checking the $900 preset again produces a denial because $2,580 exceeds the $2,500 daily ceiling. Holds and denials are audited before returning. If the SDK is missing, the example exits with an installation command. If the finance backend raises a tool error after authorization, the runtime releases its reservation, records the release, and the board returns an error.
+
+Only calls routed through this tool are guarded. Python code with access to `FinanceBackend.call` can call it directly and bypass Exeat. This example keeps its ledger and audit in a temporary directory for the session.
+
 ## Also in the tree
 
 - Deny-by-default policy: roles, agents, tools, spend ceilings, recipients, file, URL, and table scopes, approval rules, and optional per-minute rate limits. An agent can only narrow a role. Protected paths such as `secrets/` and `.env` cannot be granted. Reference: [docs/policy.md](docs/policy.md).

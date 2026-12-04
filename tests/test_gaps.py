@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError
@@ -200,7 +201,8 @@ def test_http_error_paths(tmp_path: Path) -> None:
         server.server_close()
 
 
-def test_adapter_fallbacks_and_hold(tmp_path: Path) -> None:
+def test_adapter_fallbacks_and_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "agents", None)
     leash = _leash(tmp_path)
 
     def pay(amount_usd: int, vendor_id: str, memo: str = "") -> dict[str, int]:
