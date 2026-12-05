@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from exeat.brand import PRODUCT_SLUG, PRODUCT_TITLE
+from exeat.dashboard.queue import HeldQueue
 from exeat.dashboard.snapshot import build_snapshot
 from exeat.demo.backend import FinanceBackend
 from exeat.errors import ExeatError, ToolError
@@ -41,7 +42,7 @@ class Board:
         self.approval_path = approval_path
         self.sandbox = sandbox
         self._lock = threading.Lock()
-        self._held: dict[str, dict[str, Any]] = {}
+        self.queue = HeldQueue(audit_path.with_name(audit_path.name + ".queue.sqlite"))
 
     def snapshot(self) -> dict[str, Any]:
         policy = load_policy(self.policy_path)
@@ -52,7 +53,7 @@ class Board:
         ).resolve()
         data = build_snapshot(policy, manifest, events, include_presets=include)
         with self._lock:
-            data["held"] = list(self._held.values())
+            data["held"] = self.queue.pending()
         return data
 
     def run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -60,26 +61,31 @@ class Board:
             result = self._run_call(agent, tool, arguments)
             if result["effect"] == "require_approval":
                 ticket = uuid.uuid4().hex
-                self._held[ticket] = {
-                    "id": ticket,
-                    "agent": agent,
-                    "tool": tool,
-                    "arguments": arguments,
-                    "reason": result["reason"],
-                    "fingerprint": result["fingerprint"],
-                }
+                self.queue.add(
+                    {
+                        "id": ticket,
+                        "agent": agent,
+                        "tool": tool,
+                        "arguments": arguments,
+                        "reason": result["reason"],
+                        "fingerprint": result["fingerprint"],
+                    }
+                )
             return result
 
     def resolve(self, ticket: str, action: str) -> dict[str, Any]:
         from exeat.runtime.approvals import ApprovalLog
 
         with self._lock:
-            call = self._held.get(ticket)
-            if call is None or action not in {"approve", "deny"}:
+            if action not in {"approve", "deny"}:
+                raise ExeatError("Unknown queue action")
+            claimed = self.queue.claim(ticket, action)
+            if claimed is None or claimed[1] is not None:
                 raise ExeatError("Unknown held call or queue action")
+            call = claimed[0]
             agent, tool, arguments = call["agent"], call["tool"], call["arguments"]
             record = (self.approve if action == "approve" else self.deny)(agent, tool, arguments, "board-operator")
-            del self._held[ticket]
+
             try:
                 return self._run_call(agent, tool, arguments)
             finally:
