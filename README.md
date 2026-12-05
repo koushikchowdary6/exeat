@@ -100,7 +100,7 @@ python3 -m exeat dashboard
 
 ### On the board
 
-The approval queue holds calls checked on this board until an operator chooses **Approve and retry** or **Deny**. Each row keeps the original agent, tool, arguments and hold reason. Changing the form leaves the queued call intact. Refreshing the page keeps the queue; restarting the board clears it. The audit tape stays on disk.
+The approval queue holds calls checked on this board until an operator chooses **Approve and retry** or **Deny**. Each row keeps the original agent, tool, arguments and hold reason. Changing the form leaves the queued call intact. Pending calls survive refreshes and restarts in a SQLite file beside the audit log. Claiming a row removes it from the pending queue before retry. A crash during retry requires checking the tape before submitting another call. The audit tape stays on disk.
 
 For a fresh finance demo on Linux or WSL, start with an empty state directory:
 
@@ -128,9 +128,9 @@ Open the printed loopback URL. The example invokes the installed SDK's `Function
 
 Change the form to $180 without clicking Check, then approve the queued row. The board retries the original $900 locally. Checking the $900 preset again produces a denial because $2,580 exceeds the $2,500 daily ceiling. Holds and denials are audited before returning. If the SDK is missing, the example exits with an installation command. If the finance backend raises a tool error after authorization, the runtime releases its reservation, records the release, and the board returns an error.
 
-The example also tries the $900 payment through `FinanceBackend.call` directly. It prints the refusal before running the SDK scenario. Only an allowed Exeat execution opens a single-use permission for the synchronous callback. The backend checks the existing fingerprint of the agent, tool and arguments and consumes that permission before dispatch. A hold or denial opens no permission.
+The example also tries the $900 payment through `FinanceBackend.call` directly. It prints the refusal after the SDK queues the payment. Only an allowed Exeat execution opens a single-use permission for the synchronous callback. The backend checks the existing fingerprint of the agent, tool and arguments and consumes that permission before dispatch. A hold or denial opens no permission.
 
-This is an in-process guard for the demo backend. Code with control of the interpreter can call private tool implementations, replace the guard, or supply its own policy. There is no operating-system isolation. This example keeps its ledger and audit in a temporary directory for the session.
+This is an in-process guard for the demo backend. Code with control of the interpreter can call private tool implementations, replace the guard, or supply its own policy. There is no operating-system isolation. Run `python examples/openai_finance.py --restart-demo` for the scripted restart. The first board process exits and a new process opens the same temporary state directory. The script checks the restored ticket, approves it, then requests the next payment. The directory is removed after both processes exit. The tape records unauthorized backend calls, restored holds, rejected repeat resolutions, and releases after tool errors. A release links to the original attempt and records whether execution started. Hash chaining detects changed records but cannot prevent someone rewriting the whole file.
 
 ## Also in the tree
 

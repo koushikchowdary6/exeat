@@ -14,14 +14,16 @@ from exeat.errors import ToolError
 from exeat.policy.check import normalize_repo_path
 from exeat.policy.globmatch import glob_match
 from exeat.policy.protected import PROTECTED_FILE_GLOBS
+from exeat.runtime.audit import AuditLog
 from exeat.runtime.leash import consume_backend_authorization
 
 
 class FinanceBackend:
     """Simulated ledger, files, and mail for the offline demo."""
 
-    def __init__(self, sandbox: Path) -> None:
+    def __init__(self, sandbox: Path, audit: AuditLog | None = None) -> None:
         self.sandbox = sandbox
+        self.audit = audit or AuditLog(sandbox / ".exeat" / "audit.jsonl")
 
     def supports(self, name: str) -> bool:
         return name in {
@@ -35,7 +37,11 @@ class FinanceBackend:
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         arguments = deepcopy(arguments)
-        consume_backend_authorization(name, arguments)
+        try:
+            consume_backend_authorization(name, arguments)
+        except ToolError as exc:
+            self.audit.outcome("backend.unauthorized", "deny", str(exc), {"tool": name, "arguments": arguments})
+            raise
         if name == "ledger.read":
             return self._read_invoice(str(arguments["invoice_id"]), str(arguments["path"]))
         if name == "ledger.query":

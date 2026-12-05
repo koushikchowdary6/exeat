@@ -46,7 +46,7 @@ def run_demo(
     manifest = load_manifest(example / "tool-manifest.yaml")
     audit = AuditLog(audit_path or example / ".exeat" / "audit.jsonl", chosen)
     approvals = ApprovalLog(approval_path or example / ".exeat" / "approvals.jsonl", chosen)
-    backend = FinanceBackend(example)
+    backend = FinanceBackend(example, audit)
     leashes = {agent.name: Leash(policy, manifest, agent.name, audit, approvals, chosen) for agent in policy.agents}
     results: list[StepResult] = []
     for step in finance_steps() if steps is None else steps:

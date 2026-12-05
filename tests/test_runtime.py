@@ -29,7 +29,7 @@ def open_leash(tmp_path: Path, agent: str = "finance-assistant", when: datetime 
 
 def test_finance_execution_permission_is_scoped_and_consumed(tmp_path: Path) -> None:
     leash = open_leash(tmp_path)
-    backend = FinanceBackend(ROOT)
+    backend = FinanceBackend(ROOT, leash.audit)
     tool = "ledger.transfer"
     args = {"amount_usd": 900, "vendor_id": "VEND-OAK", "memo": "rush reprint"}
 
@@ -50,6 +50,23 @@ def test_finance_execution_permission_is_scoped_and_consumed(tmp_path: Path) -> 
     assert leash.run(tool, args, execute_once)[0].effect is Effect.REQUIRE_APPROVAL
     with pytest.raises(ToolError, match="no matching unused"):
         backend.call(tool, args)
+
+
+def test_authorized_finance_failure_is_released_and_audited(tmp_path, monkeypatch):
+    leash = open_leash(tmp_path)
+    backend = FinanceBackend(ROOT, leash.audit)
+    args = {"amount_usd": 180, "vendor_id": "VEND-OAK", "memo": "invoice"}
+
+    def fail(arguments):
+        raise ToolError("simulated transfer failure")
+
+    monkeypatch.setattr("exeat.demo.backend._transfer", fail)
+    with pytest.raises(ToolError, match="simulated transfer failure"):
+        leash.run("ledger.transfer", args, lambda: backend.call("ledger.transfer", args))
+    allow, release = leash.audit.read()
+    assert release["reverses"] == allow["id"]
+    assert release["arguments"] == args and release["tool_ran"] is True
+    assert release["reason"] == "simulated transfer failure"
 
 
 def test_daily_ceiling_and_release(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ from typing import Any, TypeVar
 from exeat.brand import LEDGER_FILENAME
 from exeat.canon import fingerprint
 from exeat.decision import ApprovalRequired, Decision, Denied, Effect
-from exeat.errors import PolicyError, ToolError
+from exeat.errors import BackendRefused, PolicyError, ToolError
 from exeat.ledger import Ledger
 from exeat.policy.effective import effective_for_agent
 from exeat.policy.evaluate import evaluate
@@ -32,7 +32,7 @@ def consume_backend_authorization(tool: str, arguments: dict[str, Any]) -> None:
     """Claim the current synchronous callback's permission before dispatch."""
     grant = getattr(_execution, "grant", None)
     if grant is None or fingerprint(grant[0], tool, arguments) != grant[1]:
-        raise ToolError("finance backend refused: no matching unused Exeat authorization")
+        raise BackendRefused("finance backend refused: no matching unused Exeat authorization")
     _execution.grant = None
 
 
@@ -127,19 +127,34 @@ class Leash:
             self.audit.record(decision, commit=False)
             return decision, None
         audit_id = self.audit.record(decision, commit=True)
+        callback_started = False
         try:
             if decision.approval_id is not None and not self.approvals.consume(decision.approval_id, audit_id=audit_id):
+                self.audit.outcome(
+                    "approval.reused",
+                    "deny",
+                    "Approval already consumed",
+                    {"agent": self.agent, "tool": tool, "arguments": arguments, "fingerprint": decision.fingerprint},
+                )
                 raise ToolError("approval already consumed")
             previous = getattr(_execution, "grant", None)
             _execution.grant = (decision.agent, decision.fingerprint)
             try:
+                callback_started = True
                 result = execute()
             finally:
                 _execution.grant = previous
         except Exception as exc:
             if isinstance(reservation_id, str) and self.ledger is not None:
                 self.ledger.release(reservation_id)
-            self.audit.release(audit_id, agent=self.agent, tool=tool, reason=str(exc))
+            self.audit.release(
+                audit_id,
+                agent=self.agent,
+                tool=tool,
+                reason=str(exc),
+                arguments=arguments,
+                tool_ran=callback_started and not isinstance(exc, BackendRefused),
+            )
             raise
         if isinstance(reservation_id, str) and self.ledger is not None:
             self.ledger.commit(reservation_id)

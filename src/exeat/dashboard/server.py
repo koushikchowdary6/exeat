@@ -20,6 +20,7 @@ from exeat.demo.backend import FinanceBackend
 from exeat.errors import ExeatError, ToolError
 from exeat.jsonl import read_jsonl
 from exeat.policy.load import load_manifest, load_policy
+from exeat.runtime.audit import AuditLog
 from exeat.runtime.leash import Leash
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -43,6 +44,9 @@ class Board:
         self.sandbox = sandbox
         self._lock = threading.Lock()
         self.queue = HeldQueue(audit_path.with_name(audit_path.name + ".queue.sqlite"))
+        self.audit = AuditLog(audit_path)
+        for call in self.queue.pending():
+            self.audit.outcome("queue.restored", "restore", "Held call restored after board startup", call)
 
     def snapshot(self) -> dict[str, Any]:
         policy = load_policy(self.policy_path)
@@ -80,6 +84,10 @@ class Board:
             if action not in {"approve", "deny"}:
                 raise ExeatError("Unknown queue action")
             claimed = self.queue.claim(ticket, action)
+            if claimed is not None and claimed[1] is not None:
+                self.audit.outcome(
+                    "queue.already_resolved", "deny", "Held call already claimed for " + claimed[1], claimed[0]
+                )
             if claimed is None or claimed[1] is not None:
                 raise ExeatError("Unknown held call or queue action")
             call = claimed[0]
@@ -160,7 +168,7 @@ class Board:
     def _backend(self) -> FinanceBackend | None:
         marker = self.sandbox / "data" / "finance" / "invoices" / "INV-1042.json"
         if marker.is_file():
-            return FinanceBackend(self.sandbox)
+            return FinanceBackend(self.sandbox, self.audit)
         return None
 
 

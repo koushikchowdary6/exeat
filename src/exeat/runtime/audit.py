@@ -60,7 +60,27 @@ class AuditLog:
         )
         return audit_id
 
-    def release(self, audit_id: str, *, agent: str, tool: str, reason: str) -> str:
+    def outcome(self, rule: str, effect: str, reason: str, call: dict[str, Any]) -> None:
+        self._append(
+            {
+                "id": _new_id("evt"),
+                "ts": isoformat(self.clock.now()),
+                "effect": effect,
+                "rule": rule,
+                "reason": reason,
+                "agent": call.get("agent"),
+                "tool": call["tool"],
+                "arguments": truncate(call["arguments"]),
+                "fingerprint": call.get("fingerprint"),
+                "ticket": call.get("id"),
+                "tool_ran": False,
+                "committed": False,
+            }
+        )
+
+    def release(
+        self, audit_id: str, *, agent: str, tool: str, reason: str, arguments: dict[str, Any], tool_ran: bool
+    ) -> str:
         release_id = _new_id("rel")
         self._append(
             {
@@ -70,6 +90,8 @@ class AuditLog:
                 "effect": "release",
                 "committed": False,
                 "reverses": audit_id,
+                "arguments": truncate(arguments),
+                "tool_ran": tool_ran,
                 "agent": agent,
                 "tool": tool,
                 "reason": reason,

@@ -18,3 +18,7 @@ class PolicyError(ExeatError):
 
 class ToolError(ExeatError):
     """A tool ran and failed. Spend reserved for the call is released."""
+
+
+class BackendRefused(ToolError):
+    """Backend dispatch was refused before the implementation ran."""

@@ -383,7 +383,7 @@ def cmd_mcp_http(args: argparse.Namespace) -> int:
         leash = _leash(paths, agent)
         if upstream:
             return Session(leash, HttpUpstream(upstream), leash.manifest)
-        return Session(leash, FinanceBackend(paths.sandbox), leash.manifest)
+        return Session(leash, FinanceBackend(paths.sandbox, leash.audit), leash.manifest)
 
     print(server_banner(args.host, args.port), flush=True)
     if upstream:
@@ -487,7 +487,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         proxy = ProxyBackend(upstream)
         backend = proxy
     else:
-        backend = FinanceBackend(paths.sandbox)
+        backend = FinanceBackend(paths.sandbox, leash.audit)
     try:
         serve_stdio(Session(leash, backend, leash.manifest))
     finally:
