@@ -47,15 +47,25 @@ class Board:
         self._lock = threading.Lock()
         self.audit = AuditLog(audit_path)
         self.queue: HeldQueue | None = None
+        self.queue_reason: str | None = None
         try:
             queue = HeldQueue(audit_path.with_name(audit_path.name + ".queue.sqlite"))
             pending = queue.pending()
         except (sqlite3.DatabaseError, ValueError, ExeatError) as exc:
+            self.queue_reason = str(exc)
             logging.getLogger(__name__).error("Approval queue unavailable; board execution disabled: %s", exc)
             return
         self.queue = queue
         for call in pending:
             self.audit.outcome("queue.restored", "restore", "Held call restored after board startup", call)
+
+    def queue_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "queue_status": "ok" if self.queue is not None else "disabled",
+                "reason": self.queue_reason,
+                "held": self.queue.pending() if self.queue is not None else [],
+            }
 
     def snapshot(self) -> dict[str, Any]:
         policy = load_policy(self.policy_path)
@@ -65,8 +75,7 @@ class Board:
             self.sandbox / "agent-policy.yaml"
         ).resolve()
         data = build_snapshot(policy, manifest, events, include_presets=include)
-        with self._lock:
-            data["held"] = self.queue.pending() if self.queue is not None else []
+        data.update(self.queue_snapshot())
         return data
 
     def run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -225,6 +234,8 @@ def _handler_factory(board: Board) -> type[BaseHTTPRequestHandler]:
             try:
                 if path == "/api/health":
                     self._send(200, {"ok": True, "product": PRODUCT_SLUG})
+                elif path == "/api/queue":
+                    self._send(200 if board.queue is not None else 503, board.queue_snapshot())
                 elif path == "/api/snapshot":
                     self._send(200, board.snapshot())
                 elif path in {"/", "/index.html"}:
@@ -241,6 +252,9 @@ def _handler_factory(board: Board) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             try:
+                if path in {"/api/check", "/api/queue", "/api/approve", "/api/deny"} and board.queue is None:
+                    self._send(503, {**board.queue_snapshot(), "error": "Approvals unavailable; execution disabled"})
+                    return
                 payload = self._body()
                 if path == "/api/check":
                     self._send(

@@ -4,6 +4,7 @@ import sqlite3
 import threading
 from decimal import Decimal
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
@@ -162,3 +163,47 @@ def test_corrupt_queue_disables_board(tmp_path, caplog, damage):
     with pytest.raises(ExeatError, match="execution disabled"):
         restarted.run_call("finance-assistant", "ledger.transfer", {**args, "amount_usd": 180})
     assert not any(r["committed"] for r in restarted.audit.read())
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_queue_http_status(tmp_path, corrupt):
+    root = finance_example_dir()
+    if corrupt:
+        (tmp_path / "audit.queue.sqlite").write_bytes(b"broken SQLite file")
+    board = Board(
+        policy_path=root / "agent-policy.yaml",
+        manifest_path=root / "tool-manifest.yaml",
+        audit_path=tmp_path / "audit",
+        approval_path=tmp_path / "approvals",
+        sandbox=root,
+    )
+    with make_server(board) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urlopen(url + "/api/snapshot") as response:
+                snapshot = json.load(response)
+            expected = {key: snapshot[key] for key in ("held", "queue_status", "reason")}
+            if not corrupt:
+                with urlopen(url + "/api/queue") as response:
+                    assert json.load(response) == expected == {"held": [], "queue_status": "ok", "reason": None}
+                return
+            assert expected["queue_status"] == "disabled" and expected["reason"]
+            for path, body in [
+                ("queue", None),
+                ("queue", b"{}"),
+                ("check", b"{}"),
+                ("approve", b"{}"),
+                ("deny", b"{}"),
+            ]:
+                with pytest.raises(HTTPError) as error:
+                    urlopen(Request(url + "/api/" + path, data=body))
+                assert error.value.code == 503
+                result = json.load(error.value)
+                assert {key: result[key] for key in expected} == expected
+                if body is not None:
+                    assert result["error"] == "Approvals unavailable; execution disabled"
+        finally:
+            server.shutdown()
+            thread.join()

@@ -132,6 +132,27 @@ The example also tries the $900 payment through `FinanceBackend.call` directly. 
 
 This is an in-process guard for the demo backend. Code with control of the interpreter can call private tool implementations, replace the guard, or supply its own policy. There is no operating-system isolation. Run `python examples/openai_finance.py --restart-demo` for the scripted restart. The first board process exits and a new process opens the same temporary state directory. The script checks the restored ticket, approves it, then requests the next payment. The directory is removed after both processes exit. The tape records unauthorized backend calls, restored holds, rejected repeat resolutions, and releases after tool errors. A release links to the original attempt and records whether execution started. Hash chaining detects changed records but cannot prevent someone rewriting the whole file.
 
+### Approval queue walkthrough
+
+From the checkout on Linux or WSL, run:
+
+```bash
+python -m pip install -e . openai-agents==0.26.2
+python examples/openai_finance.py --restart-demo
+```
+
+The command starts the board, requests the $900 transfer after $780 of earlier payments, and stops the first process. A second board opens the same state directory, approves the restored row, tries the payment again, and prints the audit lines. Excerpt:
+
+```text
+Queued: finance-assistant ledger.transfer 900
+Restarted board: same ticket, arguments, reason and fingerprint
+Denied: $900.00 would bring today's spend to $2,580.00, over the daily ceiling of $2,500.00.
+audit: backend.unauthorized ledger.transfer 900 tool_ran=False
+audit: queue.restored ledger.transfer 900 tool_ran=False
+```
+
+If the saved queue is corrupt at startup, the board displays the reason, disables execution and approval controls, and returns HTTP 503 from the queue endpoint.
+
 ## Also in the tree
 
 - Deny-by-default policy: roles, agents, tools, spend ceilings, recipients, file, URL, and table scopes, approval rules, and optional per-minute rate limits. An agent can only narrow a role. Protected paths such as `secrets/` and `.env` cannot be granted. Reference: [docs/policy.md](docs/policy.md).

@@ -79,7 +79,7 @@ function renderShell(data) {
   ]));
   renderTree(data);
   renderTry(data);
-  renderQueue(data.held);
+  renderQueue(data);
   renderTape(data);
 }
 
@@ -196,7 +196,7 @@ function renderTry(data) {
   if (initial) {
     preset.value = initial.id;
     applyPreset(initial);
-    if (new URLSearchParams(location.search).get("run") === "1") onCheck();
+    if (data.queue_status === "ok" && new URLSearchParams(location.search).get("run") === "1") onCheck();
   }
 }
 
@@ -239,16 +239,26 @@ async function onCheck() {
   } catch (error) {
     renderResult({ effect: "error", rule: "client", reason: error.message, tool_result: null });
   } finally {
-    button.disabled = false;
+    button.disabled = snapshot.queue_status === "disabled";
   }
 }
 
-function renderQueue(held) {
-  const version = JSON.stringify(held);
+function renderQueue({ held, queue_status, reason }) {
+  const disabled = queue_status === "disabled";
+  if (disabled) document.querySelector("#check").disabled = true;
+  const version = JSON.stringify([held, queue_status, reason]);
   if (version === queueVersion) return;
   queueVersion = version;
   const section = document.querySelector("#queue");
+  if (!disabled && section.querySelector("[role=alert]")) document.querySelector("#check").disabled = false;
   section.replaceChildren(el("h2", { text: "Approval queue" }));
+  if (disabled) {
+    section.append(el("p", { class: "banner", role: "alert",
+      text: "Approvals unavailable. Execution is disabled. " + reason }),
+      el("div", { class: "actions" }, ["Approve and retry", "Deny"].map((text) =>
+        el("button", { type: "button", disabled: "disabled", text }))));
+    return;
+  }
   if (!held.length) section.append(el("p", { text: "No calls waiting." }));
   for (const call of held) {
     const actions = el("div", { class: "actions" });
@@ -339,7 +349,7 @@ function renderTape(data) {
 async function refreshLive() {
   const data = await loadSnapshot();
   renderTree(data);
-  renderQueue(data.held);
+  renderQueue(data);
   renderTape(data);
 }
 
