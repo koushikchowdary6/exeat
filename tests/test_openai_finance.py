@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 import asyncio
+import importlib
+import os
 import runpy
 from pathlib import Path
 
@@ -11,7 +13,10 @@ from exeat.locate import finance_example_dir
 
 
 def test_real_sdk_transfer_enters_board_queue(tmp_path):
-    pytest.importorskip("agents")
+    if os.environ.get("EXEAT_REQUIRE_AGENTS") == "1":
+        importlib.import_module("agents")
+    else:
+        pytest.importorskip("agents")
     root = finance_example_dir()
     example = runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples/openai_finance.py"))
     board = Board(
