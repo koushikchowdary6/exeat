@@ -5,7 +5,9 @@ import sys
 
 result = subprocess.run(
     [sys.executable, "examples/openai_finance.py", "--restart-demo"],
-    stdout=subprocess.PIPE, text=True, timeout=90,
+    stdout=subprocess.PIPE,
+    text=True,
+    timeout=90,
 )
 print(result.stdout, end="", flush=True)
 result.check_returncode()
