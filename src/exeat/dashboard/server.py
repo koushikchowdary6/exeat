@@ -8,8 +8,9 @@ import logging
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable
-from decimal import Decimal
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from decimal import Decimal, DecimalException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,13 @@ from exeat.runtime.leash import Leash
 
 _STATIC = Path(__file__).resolve().parent / "static"
 _MAX_BODY = 64 * 1024
+
+
+class QueueUnavailable(ExeatError):
+    """The board cannot safely use its persistent approval queue."""
+
+
+_QUEUE_ERRORS = (sqlite3.DatabaseError, ValueError, TypeError, DecimalException, RecursionError, ExeatError)
 
 
 class Board:
@@ -51,7 +59,7 @@ class Board:
         try:
             queue = HeldQueue(audit_path.with_name(audit_path.name + ".queue.sqlite"))
             pending = queue.pending()
-        except (sqlite3.DatabaseError, ValueError, ExeatError) as exc:
+        except _QUEUE_ERRORS as exc:
             self.queue_reason = str(exc)
             logging.getLogger(__name__).error("Approval queue unavailable; board execution disabled: %s", exc)
             return
@@ -59,12 +67,33 @@ class Board:
         for call in pending:
             self.audit.outcome("queue.restored", "restore", "Held call restored after board startup", call)
 
+    @contextmanager
+    def _queue_access(self, call: dict[str, Any]) -> Iterator[HeldQueue]:
+        if self.queue is None:
+            raise QueueUnavailable("Approval queue unavailable; board execution disabled")
+        try:
+            yield self.queue
+        except _QUEUE_ERRORS as exc:
+            self.queue = None
+            self.queue_reason = str(exc)
+            message = f"Approval queue unavailable; board execution disabled: {exc}"
+            logging.getLogger(__name__).error(message)
+            self.audit.outcome("queue.unavailable", "error", message, call)
+            raise QueueUnavailable(message) from exc
+
     def queue_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            held = []
+            if self.queue is not None:
+                try:
+                    with self._queue_access({"tool": "queue.pending", "arguments": {}}) as queue:
+                        held = queue.pending()
+                except QueueUnavailable:
+                    pass  # Return the latched failure to the polling UI.
             return {
                 "queue_status": "ok" if self.queue is not None else "disabled",
                 "reason": self.queue_reason,
-                "held": self.queue.pending() if self.queue is not None else [],
+                "held": held,
             }
 
     def snapshot(self) -> dict[str, Any]:
@@ -80,21 +109,21 @@ class Board:
 
     def run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self.queue is None:
-                raise ExeatError("Approval queue unavailable; board execution disabled")
-            result = self._run_call(agent, tool, arguments)
+            call = {"agent": agent, "tool": tool, "arguments": arguments}
+            with ExitStack() as guard:
+                with self._queue_access(call) as queue:
+                    guard.enter_context(queue.dispatch_guard())
+                result = self._run_call(agent, tool, arguments)
             if result["effect"] == "require_approval":
-                ticket = uuid.uuid4().hex
-                self.queue.add(
-                    {
-                        "id": ticket,
-                        "agent": agent,
-                        "tool": tool,
-                        "arguments": arguments,
-                        "reason": result["reason"],
-                        "fingerprint": result["fingerprint"],
-                    }
-                )
+                with self._queue_access(call) as queue:
+                    queue.add(
+                        {
+                            **call,
+                            "id": uuid.uuid4().hex,
+                            "reason": result["reason"],
+                            "fingerprint": result["fingerprint"],
+                        }
+                    )
             return result
 
     def resolve(self, ticket: str, action: str) -> dict[str, Any]:
@@ -102,10 +131,11 @@ class Board:
 
         with self._lock:
             if self.queue is None:
-                raise ExeatError("Approval queue unavailable; board execution disabled")
+                raise QueueUnavailable("Approval queue unavailable; board execution disabled")
             if action not in {"approve", "deny"}:
                 raise ExeatError("Unknown queue action")
-            claimed = self.queue.claim(ticket, action)
+            with self._queue_access({"tool": "queue.resolve", "id": ticket, "arguments": {"action": action}}) as queue:
+                claimed = queue.claim(ticket, action)
             if claimed is not None and claimed[1] is not None:
                 self.audit.outcome(
                     "queue.already_resolved", "deny", "Held call already claimed for " + claimed[1], claimed[0]
@@ -114,16 +144,20 @@ class Board:
                 raise ExeatError("Unknown held call or queue action")
             call = claimed[0]
             agent, tool, arguments = call["agent"], call["tool"], call["arguments"]
-            record = (self.approve if action == "approve" else self.deny)(agent, tool, arguments, "board-operator")
+            with ExitStack() as guard:
+                # The receipt has committed. Reacquire the queue before issuing any grant.
+                with self._queue_access(call) as queue:
+                    guard.enter_context(queue.dispatch_guard())
+                record = (self.approve if action == "approve" else self.deny)(agent, tool, arguments, "board-operator")
 
-            try:
-                return self._run_call(agent, tool, arguments)
-            finally:
-                # A ceiling or a check-only backend can end the retry before Leash consumes the grant.
-                if action == "approve":
-                    log = ApprovalLog(self.approval_path)
-                    if not any(row.get("approval_id") == record["id"] for row in log.read()):
-                        log.consume(record["id"], audit_id=ticket)
+                try:
+                    return self._run_call(agent, tool, arguments)
+                finally:
+                    # A ceiling or a check-only backend can end the retry before Leash consumes the grant.
+                    if action == "approve":
+                        log = ApprovalLog(self.approval_path)
+                        if not any(row.get("approval_id") == record["id"] for row in log.read()):
+                            log.consume(record["id"], audit_id=ticket)
 
     def _run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         leash = self._leash(agent)
@@ -235,7 +269,8 @@ def _handler_factory(board: Board) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/health":
                     self._send(200, {"ok": True, "product": PRODUCT_SLUG})
                 elif path == "/api/queue":
-                    self._send(200 if board.queue is not None else 503, board.queue_snapshot())
+                    status = board.queue_snapshot()
+                    self._send(200 if status["queue_status"] == "ok" else 503, status)
                 elif path == "/api/snapshot":
                     self._send(200, board.snapshot())
                 elif path in {"/", "/index.html"}:
@@ -289,6 +324,8 @@ def _handler_factory(board: Board) -> type[BaseHTTPRequestHandler]:
                     )
                 else:
                     self._send(404, {"error": "not found"})
+            except QueueUnavailable:
+                self._send(503, {**board.queue_snapshot(), "error": "Approvals unavailable; execution disabled"})
             except ExeatError as exc:
                 self._send(400, {"error": str(exc)})
             except (KeyError, TypeError, ValueError) as exc:

@@ -146,12 +146,13 @@ The command starts the board, requests the $900 transfer after $780 of earlier p
 ```text
 Queued: finance-assistant ledger.transfer 900
 Restarted board: same ticket, arguments, reason and fingerprint
+Allowed: ledger.transfer is granted to finance-assistant. $900.00 is within the per-call ceiling of $1,000.00. Today $1,680.00 of $2,500.00. Total $1,680.00 of $10,000.00. Approval apr_84779d24d60c by board-operator covers this call.
 Denied: $900.00 would bring today's spend to $2,580.00, over the daily ceiling of $2,500.00.
 audit: backend.unauthorized ledger.transfer 900 tool_ran=False
 audit: queue.restored ledger.transfer 900 tool_ran=False
 ```
 
-If the saved queue is corrupt at startup, the board displays the reason, disables execution and approval controls, and returns HTTP 503 from the queue endpoint.
+If the saved queue is corrupt at startup, the board displays the reason, disables execution and approval controls, and returns HTTP 503 from the queue endpoint. A queue failure during operation also disables the board until restart and records the interrupted attempt with `tool_ran=false`.
 
 ## Also in the tree
 
