@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
@@ -43,9 +45,16 @@ class Board:
         self.approval_path = approval_path
         self.sandbox = sandbox
         self._lock = threading.Lock()
-        self.queue = HeldQueue(audit_path.with_name(audit_path.name + ".queue.sqlite"))
         self.audit = AuditLog(audit_path)
-        for call in self.queue.pending():
+        self.queue: HeldQueue | None = None
+        try:
+            queue = HeldQueue(audit_path.with_name(audit_path.name + ".queue.sqlite"))
+            pending = queue.pending()
+        except (sqlite3.DatabaseError, ValueError, ExeatError) as exc:
+            logging.getLogger(__name__).error("Approval queue unavailable; board execution disabled: %s", exc)
+            return
+        self.queue = queue
+        for call in pending:
             self.audit.outcome("queue.restored", "restore", "Held call restored after board startup", call)
 
     def snapshot(self) -> dict[str, Any]:
@@ -57,11 +66,13 @@ class Board:
         ).resolve()
         data = build_snapshot(policy, manifest, events, include_presets=include)
         with self._lock:
-            data["held"] = self.queue.pending()
+            data["held"] = self.queue.pending() if self.queue is not None else []
         return data
 
     def run_call(self, agent: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            if self.queue is None:
+                raise ExeatError("Approval queue unavailable; board execution disabled")
             result = self._run_call(agent, tool, arguments)
             if result["effect"] == "require_approval":
                 ticket = uuid.uuid4().hex
@@ -81,6 +92,8 @@ class Board:
         from exeat.runtime.approvals import ApprovalLog
 
         with self._lock:
+            if self.queue is None:
+                raise ExeatError("Approval queue unavailable; board execution disabled")
             if action not in {"approve", "deny"}:
                 raise ExeatError("Unknown queue action")
             claimed = self.queue.claim(ticket, action)

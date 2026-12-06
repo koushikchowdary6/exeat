@@ -7,12 +7,30 @@ from typing import Any
 
 import simplejson
 
+from exeat.canon import fingerprint
+from exeat.errors import ExeatError
+
+
+def _decode(ticket: str, payload: str) -> dict[str, Any]:
+    call = simplejson.loads(payload, use_decimal=True)
+    if (
+        not isinstance(call, dict)
+        or call.get("id") != ticket
+        or not all(isinstance(call.get(key), str) for key in ("agent", "tool", "reason"))
+        or not isinstance(call.get("arguments"), dict)
+        or call.get("fingerprint") != fingerprint(call["agent"], call["tool"], call["arguments"])
+    ):
+        raise ExeatError("Invalid persisted approval ticket")
+    return call
+
 
 class HeldQueue:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db:
+            if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise ExeatError("Approval queue integrity check failed")
             db.execute("CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, call TEXT)")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS receipts "
@@ -22,8 +40,8 @@ class HeldQueue:
     def pending(self) -> list[dict[str, Any]]:
         with closing(sqlite3.connect(self.path)) as db:
             return [
-                simplejson.loads(row[0], use_decimal=True)
-                for row in db.execute("SELECT call FROM tickets ORDER BY rowid")
+                _decode(ticket, payload)
+                for ticket, payload in db.execute("SELECT id, call FROM tickets ORDER BY rowid")
             ]
 
     def add(self, call: dict[str, Any]) -> None:
@@ -35,7 +53,7 @@ class HeldQueue:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("DELETE FROM tickets WHERE id=? RETURNING call", (ticket,)).fetchone()
             if row is not None:
-                call = simplejson.loads(row[0], use_decimal=True)
+                call = _decode(ticket, row[0])
                 db.execute(
                     "INSERT INTO receipts VALUES (?, ?, ?, ?, ?)",
                     (ticket, call["agent"], call["tool"], call["fingerprint"], action),

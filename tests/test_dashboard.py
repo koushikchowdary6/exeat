@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 import json
+import sqlite3
 import threading
+from decimal import Decimal
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -108,6 +110,11 @@ def test_queue_resolves_only_the_selected_hold(tmp_path: Path) -> None:
 
     board = restart()
     assert board.snapshot()["held"] == [first, second]
+    restored = [row for row in board.audit.read() if row.get("rule") == "queue.restored"]
+    assert [(r["fingerprint"], r["tool_ran"]) for r in restored] == [
+        (first["fingerprint"], False),
+        (second["fingerprint"], False),
+    ]
     assert first["fingerprint"] != second["fingerprint"]
     assert board.resolve(second["id"], "deny")["effect"] == "deny"
     assert board.snapshot()["held"] == [first]
@@ -118,5 +125,40 @@ def test_queue_resolves_only_the_selected_hold(tmp_path: Path) -> None:
     assert snapshot["held"] == []
     assert [event["effect"] for event in snapshot["audit"]][-3:] == ["deny", "allow", "deny"]
     assert snapshot["audit"][-1]["tool_ran"] is False
+    assert snapshot["audit"][-1]["rule"] == "queue.already_resolved"
+    assert [r["fingerprint"] for r in snapshot["audit"] if r["committed"]] == [first["fingerprint"]]
     assert restart().snapshot()["held"] == []
     assert not any(row["committed"] and row.get("fingerprint") == second["fingerprint"] for row in snapshot["audit"])
+
+
+@pytest.mark.parametrize("damage", ["database", "payload", "fingerprint"])
+def test_corrupt_queue_disables_board(tmp_path, caplog, damage):
+    root = finance_example_dir()
+    settings = dict(
+        policy_path=root / "agent-policy.yaml",
+        manifest_path=root / "tool-manifest.yaml",
+        audit_path=tmp_path / "audit",
+        approval_path=tmp_path / "approvals",
+        sandbox=root,
+    )
+    board = Board(**settings)
+    args = {"amount_usd": Decimal("900.01"), "vendor_id": "VEND-OAK", "memo": "test"}
+    board.run_call("finance-assistant", "ledger.transfer", args)
+    (row,) = Board(**settings).snapshot()["held"]
+    assert row["arguments"]["amount_usd"] == Decimal("900.01")
+    path = tmp_path / "audit.queue.sqlite"
+    if damage == "database":
+        path.write_bytes(b"broken SQLite file")
+    else:
+        payload = "{" if damage == "payload" else json.dumps({**row, "fingerprint": "broken"}, default=str)
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE tickets SET call=?", (payload,))
+    restarted = Board(**settings)
+    assert "board execution disabled" in caplog.text
+    assert restarted.snapshot()["held"] == []
+    for action in ("approve", "deny"):
+        with pytest.raises(ExeatError, match="execution disabled"):
+            restarted.resolve(row["id"], action)
+    with pytest.raises(ExeatError, match="execution disabled"):
+        restarted.run_call("finance-assistant", "ledger.transfer", {**args, "amount_usd": 180})
+    assert not any(r["committed"] for r in restarted.audit.read())

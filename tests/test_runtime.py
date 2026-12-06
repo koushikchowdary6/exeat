@@ -45,11 +45,29 @@ def test_finance_execution_permission_is_scoped_and_consumed(tmp_path: Path) -> 
     with pytest.raises(ToolError, match="no matching unused"):
         backend.call(tool, args)
     assert leash.run(tool, args, execute_once)[0].effect is Effect.REQUIRE_APPROVAL
+    refused = leash.audit.read()[0]
+    assert (refused["rule"], refused["arguments"], refused["tool_ran"]) == ("backend.unauthorized", args, False)
     leash.approvals.grant(agent=leash.agent, tool=tool, arguments=args, by="operator")
     assert leash.run(tool, args, execute_once)[0].effect is Effect.ALLOW
     assert leash.run(tool, args, execute_once)[0].effect is Effect.REQUIRE_APPROVAL
     with pytest.raises(ToolError, match="no matching unused"):
         backend.call(tool, args)
+
+
+def test_already_claimed_approval_audits_refusal(tmp_path, monkeypatch):
+    leash = open_leash(tmp_path)
+    tool = "ledger.transfer"
+    args = {"amount_usd": 900, "vendor_id": "VEND-OAK", "memo": "invoice"}
+    grant = leash.approvals.grant(agent=leash.agent, tool=tool, arguments=args, by="operator")
+    # Two workers saw the same allow. The other worker claims it before this retry.
+    stale = leash.decide(tool, args)
+    assert leash.approvals.consume(grant["id"], audit_id="other-worker")
+    monkeypatch.setattr(leash, "decide", lambda *_: stale)
+    with pytest.raises(ToolError, match="approval already consumed"):
+        leash.run(tool, args, lambda: pytest.fail("replayed tool ran"))
+    refused, release = leash.audit.read()[-2:]
+    assert (refused["rule"], refused["arguments"], refused["tool_ran"]) == ("approval.reused", args, False)
+    assert release["effect"] == "release" and release["tool_ran"] is False
 
 
 def test_authorized_finance_failure_is_released_and_audited(tmp_path, monkeypatch):
